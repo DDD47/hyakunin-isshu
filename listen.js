@@ -56,11 +56,10 @@ function likeness(heard, want) {
 }
 
 // 下の句が言えていて、ほかの99首のどれよりも近ければ合格
-const PASS = 0.65;
-function judge(p, texts) {
+function judge(p, texts, pass = 0.65) {
   const near = q => Math.max(0, ...texts.map(t => likeness(t, q.sound[1].join(''))));
   const score = near(p);
-  const ok = score >= PASS && !POEMS.some(q => q !== p && near(q) > score);
+  const ok = score >= pass && !POEMS.some(q => q !== p && near(q) > score);
   const line = l => Math.max(0, ...texts.map(t => likeness(t, l)));
   return { ok, score, lines: p.sound.flat().map(l => line(l) >= 0.5) };
 }

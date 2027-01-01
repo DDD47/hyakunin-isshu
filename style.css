@@ -22,6 +22,15 @@ select{display:block;width:100%;height:52px;padding:0 12px;border:2px solid var(
 .center{align-self:center}
 .wait .l4,.wait .l5{visibility:hidden}
 .lead1 .l1~span,.lead2 .l2~span{visibility:hidden}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.top .sub{flex:none}
+.empty{flex:1 1 100%;font-size:15px}.empty:empty{display:none}
+.main:disabled{opacity:.4}
+.set{display:grid;gap:10px;padding-top:14px;border-top:1px solid var(--line)}
+.set label{display:flex;flex-direction:column;justify-content:flex-end}
+.danger{border-color:var(--red);color:var(--red)}.main.danger{background:var(--red);color:#fff}
+.brush{position:sticky;top:0;z-index:1;display:grid;gap:6px;padding:8px 0;background:var(--tatami)}
+.brush .seg button{flex:1;padding:4px 2px}
+h3{align-items:center}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}.pair .sub,.pair .main{padding:6px 8px}
 .say{text-align:center;font-size:20px;min-height:32px}
 .live::before{content:"";display:inline-block;width:14px;height:14px;margin-right:8px;border-radius:50%;background:var(--red)}
@@ -36,6 +45,7 @@ select{display:block;width:100%;height:52px;padding:0 12px;border:2px solid var(
 .due{--bg:#f3c34b;--fg:#3a2a00;--bd:#a87508}
 .try{--bg:#b9d6b0;--fg:#1d3b2a;--bd:#6f9c78}
 .ng{--bg:#fbe3dc;--fg:#932a1c;--bd:var(--red)}
+.st{--bg:#c9dde8;--fg:#1d3a4a;--bd:#6d94a8}
 .new{--bg:var(--paper);--fg:var(--ink);--bd:var(--line)}
 .meter i,.key i,.grid button,.badge{background:var(--bg);color:var(--fg);border:1px solid var(--bd)}
 .meter i{border-width:0}
