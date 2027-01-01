@@ -8,7 +8,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / DAY);
 
 // ---------- 設定 ----------
-// size: 1回の問題数（0は全部） pace: 復習の間隔 strict: 声の判定のきびしさ
+// size: 1回の問題数（0は全部） pace: 復習の間隔 strict: 声の判定のきびしさ（0は自分で決める）
 const conf = { size: 10, pace: 'mid', strict: 0.65, ...load('hyakunin-conf', {}) };
 const steps = () => PACES[conf.pace] || PACES.mid;
 const few = a => conf.size ? a.slice(0, conf.size) : a;
@@ -52,8 +52,8 @@ const BY_KIMARI = [...POEMS].sort((a, b) => a.kimari.length - b.kimari.length ||
 
 // ---------- 記録 ----------
 // { 番号: { lv: 段階(0〜6), due: つぎに復習する日, back: わすれる前の段階の半分 } }
-// 段階は「日をあけて思い出せた回数」。同じ日に何回正解しても1つしか進まない
-//   0 にがて / 1〜3 おぼえかけ / 4〜5 おぼえた（進むには声で言えること） / 6 ばっちり（復習なし）
+// 段階は「日をあけて、声で言えた回数」。4択クイズはまぐれで当たるので、記録には入れない。同じ日に何回正解しても1つしか進まない
+//   0 にがて / 1〜3 おぼえかけ / 4〜5 おぼえた / 6 ばっちり（復習なし）
 let log = load('hyakunin-v2', null);
 if (!log) {
   log = {};
@@ -84,13 +84,13 @@ const state = p => due(p) ? 'due' : stage(p);
 const LABEL = { best: 'ばっちり', ok: 'おぼえた', due: '今日復習', try: 'おぼえかけ', ng: 'にがて', st: '勉強した', new: 'まだ' };
 // 今日の復習に出す歌: 予定の日がきた歌と、まちがえたままの歌
 const review = p => due(p) || (studied.has(p.no) && stage(p) === 'ng');
-const needVoice = p => level(p) >= OK; // 4択はまぐれで当たるので、ここから先は声で確かめる
+const solid = p => level(p) >= OK;
 function setLevel(r, lv) {
   r.lv = lv;
   if (lv && lv < BEST) r.due = today() + steps()[lv - 1]; else delete r.due;
 }
-function record(p, ok, voice) {
-  const first = !log[p.no];
+function record(p, ok) {
+  const known = !log[p.no] && !studied.has(p.no); // 勉強する前から言えた歌
   const r = log[p.no] ||= { lv: 0 };
   if (!ok) {
     // わすれたら「にがて」へ。翌日に思い出せたら、前の半分の段階から再開する
@@ -98,8 +98,8 @@ function record(p, ok, voice) {
     setLevel(r, 0);
   } else {
     studied.add(p.no);
-    if (!r.lv) setLevel(r, first && voice ? 2 : 1); // はじめてのテストで声で言えた歌は、1つ先から
-    else if (due(p) && (voice || !needVoice(p))) {
+    if (!r.lv) setLevel(r, known ? 2 : 1); // 前から知っている歌は、1つ先から
+    else if (due(p)) {
       setLevel(r, Math.max(r.lv + 1, r.back || 0));
       delete r.back;
     }
@@ -110,7 +110,6 @@ function record(p, ok, voice) {
 function plan(p) {
   if (stage(p) === 'best') return '「ばっちり」の歌です。もう復習には出ません。';
   if (stage(p) === 'ng') return '今日のうちに、もう一度やってみよう。';
-  if (due(p)) return needVoice(p) ? '「声でテスト」で言えたら、つぎの段階へ進みます。' : '';
   const d = log[p.no].due - today();
   return `${LABEL[stage(p)]}　つぎの復習は${d === 1 ? '明日' : d + '日後'}`;
 }
@@ -122,10 +121,11 @@ function setMark(p, to) {
   else if (stage(p) !== to) setLevel(log[p.no] = {}, { ng: 0, try: 1, ok: OK, best: BEST }[to]);
 }
 // 押しまちがえても選びなおせるように、画面を出したときの記録から数えなおす
-function keeper(p, act = ok => record(p, ok, true)) {
-  const before = log[p.no] && { ...log[p.no] };
+function keeper(p, act = ok => record(p, ok)) {
+  const before = log[p.no] && { ...log[p.no] }, had = studied.has(p.no);
   return ok => {
     if (before) log[p.no] = { ...before }; else delete log[p.no];
+    if (!had) studied.delete(p.no);
     act(ok);
   };
 }
@@ -237,7 +237,7 @@ const groups = () => order === 'no'
     ? Array.from({ length: 10 }, (_, i) => [`${i * 10 + 1}〜${i * 10 + 10}番`, POEMS.slice(i * 10, i * 10 + 10)])
     : [1, 2, 3, 4, 5, 6].map(n => [`${n}字決まり`, BY_KIMARI.filter(p => p.kimari.length === n)]);
 function board(extra = () => '') {
-  return groups().map(([t, ps], i) => `<section><h3>${t}<span>${extra(i) || `${ps.filter(needVoice).length} / ${ps.length}`}</span></h3>
+  return groups().map(([t, ps], i) => `<section><h3>${t}<span>${extra(i) || `${ps.filter(solid).length} / ${ps.length}`}</span></h3>
     <div class="grid ${order}" style="--n:${i + 1}">${ps.map(p => tile(p, order === 'no' ? p.no : p.kimari)).join('')}</div></section>`).join('');
 }
 
@@ -245,18 +245,18 @@ function board(extra = () => '') {
 function meaning() {
   const d = steps(), sum = n => d.slice(0, n).reduce((a, b) => a + b);
   return `<dl>
-    <dt>おぼえかけ</dt><dd>1回正解した歌。${d[0]}日後、${d[1]}日後、${d[2]}日後にまた出ます。</dd>
-    <dt>おぼえた</dt><dd>${d[2]}日あけても思い出せた歌（早くて${sum(3)}日）。あと2回、${d[3]}日後と${d[4]}日後に声で確かめます。</dd>
+    <dt>おぼえかけ</dt><dd>1回、声で言えた歌。${d[0]}日後、${d[1]}日後、${d[2]}日後にまた出ます。</dd>
+    <dt>おぼえた</dt><dd>${d[2]}日あけても声で言えた歌（早くて${sum(3)}日）。あと2回、${d[3]}日後と${d[4]}日後に声で確かめます。</dd>
     <dt>ばっちり</dt><dd>${d[4]}日あけても声で言えた歌（早くて${sum(5)}日）。もう復習には出ません。</dd>
-    <dt>にがて</dt><dd>まちがえた歌。その日のうちにもう一度、つぎは${d[0] === 1 ? '翌日' : d[0] + '日後'}に出ます。</dd>
-    <dt>今日復習</dt><dd>今日が復習の日の歌。同じ日に何回正解しても、進むのは1つだけです。</dd></dl>`;
+    <dt>にがて</dt><dd>「声でテスト」で言えなかった歌。その日のうちにもう一度、つぎは${d[0] === 1 ? '翌日' : d[0] + '日後'}に出ます。</dd>
+    <dt>今日復習</dt><dd>今日が復習の日の歌。同じ日に何回言えても、進むのは1つだけです。4択クイズは練習なので、しるしは変わりません。</dd></dl>`;
 }
 
 function home() {
   const count = s => POEMS.filter(p => state(p) === s).length;
   const at = s => POEMS.filter(p => stage(p) === s).length;
   const dues = POEMS.filter(review).sort((a, b) => (log[a.no].due || 0) - (log[b.no].due || 0));
-  const byQuiz = dues.filter(p => !needVoice(p)), byVoice = dues.filter(needVoice);
+
   const nextDue = Math.min(...POEMS.filter(p => log[p.no]?.due > today()).map(p => log[p.no].due - today()));
   const opts = rangeOptions();
   const fresh = (order === 'no' ? POEMS : BY_KIMARI).find(p => !studied.has(p.no));
@@ -264,13 +264,13 @@ function home() {
     <div><div class="top"><h1>${esc(title())}</h1><button class="sub" data-settings>設定</button></div>
     <p class="count"><span>ばっちり <b>${at('best')}</b>首</span><span>おぼえた <b>${at('ok')}</b>首</span><span>勉強した <b>${studied.size}</b>首</span></p>
     <div class="meter" aria-hidden="true">${['best', 'ok', 'due', 'try', 'ng', 'st'].map(s => `<i class="${s}" style="width:${count(s)}%"></i>`).join('')}</div></div>
-    ${dues.length ? `<div class="review"><p><b>今日の復習は${dues.length}首</b><br>わすれかけたころに思い出すと、長くおぼえていられるよ。</p><div class="go">${byQuiz.length ? `<button class="main" data-review>クイズで復習（${byQuiz.length}首）</button>` : ''}${byVoice.length ? `<button class="main" data-review-voice>声で復習（${byVoice.length}首）</button>` : ''}</div></div>`
+    ${dues.length ? `<div class="review"><p><b>今日の復習は${dues.length}首</b><br>わすれかけたころに思い出すと、長くおぼえていられるよ。</p><button class="main" data-review>声で復習する</button></div>`
       : nextDue < Infinity ? `<p class="calm">今日の復習はありません。つぎは${nextDue === 1 ? '明日' : nextDue + '日後'}。</p>` : ''}
     ${fresh ? `<button class="sub" data-new>新しい歌を勉強する（${fresh.no}番）</button>` : ''}
     <div class="start">
       <label>どの歌でテストする？<select>${opts}</select></label>
-      <button class="main" data-go>クイズをはじめる</button>
       <button class="main" data-voice>声でテスト</button>
+      <button class="sub" data-go>4択クイズで練習</button>
       <button class="sub" data-play>ランダム再生</button>
       <p class="empty" role="status"></p>
     </div>
@@ -281,10 +281,9 @@ function home() {
     <div class="board">${board()}</div>`,
   {
     '[data-go]': () => quiz(pick(inRange())),
-    '[data-voice]': () => voiceTest(pick(inRange(), true)),
+    '[data-voice]': () => voiceTest(pick(inRange())),
     '[data-play]': () => player(inRange()),
-    '[data-review]': () => quiz(shuffle(few(byQuiz))),
-    '[data-review-voice]': () => voiceTest(shuffle(few(byVoice))),
+    '[data-review]': () => voiceTest(shuffle(few(dues))),
     '[data-no]': el => detail(+el.dataset.no),
     '[data-order]': el => {
       order = el.dataset.order; save('hyakunin-order', order);
@@ -323,7 +322,7 @@ const SEC = n => [n, `${n}秒`];
 const FORM = [
   ['テスト', [
     ['1回の問題数', [[5, '5問'], [10, '10問'], [20, '20問'], [0, 'ぜんぶ']], () => conf.size, v => { conf.size = +v; }],
-    ['声の判定', [[0.55, 'やさしい'], [0.65, 'ふつう'], [0.75, 'きびしい']], () => conf.strict, v => { conf.strict = +v; }],
+    ['声の判定', [[0.55, 'やさしい'], [0.65, 'ふつう'], [0.75, 'きびしい'], [0, '自分で決める']], () => conf.strict, v => { conf.strict = +v; }],
     ['復習の間隔', Object.entries({ short: '短め', mid: 'ふつう', long: '長め' }).map(([k, t]) => [k, `${t}（早くて${PACES[k].reduce((a, b) => a + b)}日で「ばっちり」）`]), () => conf.pace, v => { conf.pace = v; }],
   ]],
   ['読み上げとランダム再生', [
@@ -413,8 +412,8 @@ function marks(past = []) {
 }
 
 // 今日復習する歌 → まだ正解していない歌 → 予定の日がまだの歌 → ばっちり の順に、設定した問題数まで
-function pick(pool, voice) {
-  const rank = p => review(p) && (voice || !needVoice(p)) ? 0 : !level(p) ? 1 : stage(p) === 'best' ? 3 : 2;
+function pick(pool) {
+  const rank = p => review(p) ? 0 : !level(p) ? 1 : stage(p) === 'best' ? 3 : 2;
   return few(shuffle(pool).sort((a, b) => rank(a) - rank(b)));
 }
 
@@ -432,7 +431,6 @@ function quiz(set, i = 0, missed = []) {
     '[data-say]': el => readAloud(el, app.querySelector('.right') ? p.say : p.say.slice(0, 1)),
     '[data-c]': el => {
       const ok = +el.dataset.c === p.no;
-      record(p, ok);
       hush();
       const s = app.querySelector('[data-say]');
       s.setAttribute('aria-pressed', false);
@@ -448,7 +446,7 @@ function quiz(set, i = 0, missed = []) {
       next.addEventListener('click', () => quiz(set, i + 1, ok ? missed : [...missed, p]));
       next.focus({ preventScroll: true });
       r.scrollIntoView({ block: 'nearest' });
-      app.insertAdjacentHTML('beforeend', `<p class="after">${plan(p)}</p><p class="tags">${kimariTag(p)}</p>${note(p)}`);
+      app.insertAdjacentHTML('beforeend', `<p class="tags">${kimariTag(p)}</p>${note(p)}`);
     },
   }, 'quiz');
 }
@@ -457,6 +455,7 @@ function finish(set, missed, again = quiz) {
   show(`
     <div><h1>${set.length}問中 ${set.length - missed.length}問 正解</h1>
     <p>${missed.length ? 'まちがえた歌を見なおしてみよう。' : 'ぜんぶ正解！'}</p></div>
+    ${again === quiz ? '<p>クイズは練習です。「おぼえた」の記録は、「声でテスト」で言えると進みます。</p>' : ''}
     ${missed.length ? `<ul class="list">${missed.map(p => `<li><button data-no="${p.no}">${p.no}番　${p.kami[0]}</button></li>`).join('')}</ul>` : ''}
     <div class="stack">${missed.length ? '<button class="main" data-retry>まちがえた歌をもう一度</button>' : ''}
     <button class="${missed.length ? 'plain' : 'main'}" data-home>はじめの画面へ</button></div>`,
@@ -480,7 +479,7 @@ function detail(no, back = home) {
     app.querySelector('[data-badge]').innerHTML = badge();
     app.querySelector('[data-study]').setAttribute('aria-pressed', studied.has(no));
     app.querySelectorAll('[data-keep]').forEach(b =>
-      b.setAttribute('aria-pressed', b.dataset.keep === '1' ? needVoice(p) : stage(p) === 'ng'));
+      b.setAttribute('aria-pressed', b.dataset.keep === '1' ? solid(p) : stage(p) === 'ng'));
   };
   show(`
     <div class="bar"><button class="plain" data-back>もどる</button><span>${no}番</span></div>
@@ -496,16 +495,17 @@ function detail(no, back = home) {
     '[data-say]': el => readAloud(el, p.say),
     '[data-study]': () => { studied.has(no) ? studied.delete(no) : studied.add(no); store(); press(); },
     '[data-keep]': el => { keep(el.dataset.keep === '1'); press(); },
-    '[data-voice]': () => voiceTest([p], () => detail(no, back)),
+    '[data-voice]': () => { studied.add(no); store(); voiceTest([p], () => detail(no, back)); }, // このページで見た歌は「勉強した」
     '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back),
   });
   press();
 }
 
 // 声でテスト: 歌の出だしを読む → つづきを声に出して言う → 聞きとって判定する
+const auto = () => Recognition && conf.strict > 0; // アプリが判定するか、自分で決めるか
 function voiceTest(set, back = home) {
   const start = () => { save('hyakunin-mic', true); recite(set, back); };
-  if (!Recognition || load('hyakunin-mic', false)) return recite(set, back);
+  if (!auto() || load('hyakunin-mic', false)) return recite(set, back);
   show(`<h1>声でテスト</h1>
     <p>歌の出だしが流れます。「つづきをどうぞ」と出たら、下の句のおわりまで声に出して言ってください。言えたかどうかをアプリが判定します。</p>
     <p>はじめに、マイクと音声認識を使ってよいか聞かれます。声は文字にするために、Appleなどの音声認識サービスに送られることがあります。このアプリは声を保存しません。</p>
@@ -557,8 +557,8 @@ async function recite(set, back, i = 0, missed = [], kept) {
   // 声を判定できないときは、答えを見て自分で決める
   const self = text => {
     status.innerHTML = `<b>${text || 'つづきを声に出して言ってみよう'}</b>`;
-    buttons(`${Recognition ? '<button class="main" data-again>もう一度言う</button>' : ''}<button class="sub" data-look>答えを見て自分で決める</button>`, {
-      ...(Recognition ? { again } : {}),
+    buttons(`${auto() ? '<button class="main" data-again>もう一度言う</button>' : ''}<button class="${auto() ? 'sub' : 'main'}" data-look>答えを見て自分で決める</button>`, {
+      ...(auto() ? { again } : {}),
       look: () => {
         open();
         status.innerHTML = '<b>つづきを言えた？</b>';
@@ -574,7 +574,7 @@ async function recite(set, back, i = 0, missed = [], kept) {
     if (my !== playing) return;
     if (!ok) break; // 音が出なくても、出だしは見えているのでつづける
   }
-  if (!Recognition) return self();
+  if (!auto()) return self();
   status.innerHTML = '<b class="live">つづきをどうぞ</b>';
   const session = mic = listen({
     onText: t => { heard.textContent = `聞こえたことば：${t}`; },
