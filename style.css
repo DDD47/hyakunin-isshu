@@ -1,0 +1,60 @@
+:root{--tatami:#dfe2c6;--paper:#fcfaf0;--ink:#232a22;--sub:#596152;--green:#2c5a43;--red:#b03a2a;--line:#b9bf9d;
+--mincho:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;--ui:"Hiragino Maru Gothic ProN","Hiragino Sans",sans-serif}
+*{box-sizing:border-box;margin:0}
+html{background:var(--tatami);-webkit-text-size-adjust:100%}
+body{color:var(--ink);font-family:var(--ui);line-height:1.6;-webkit-tap-highlight-color:transparent}
+main{max-width:760px;min-height:100vh;min-height:100dvh;margin:auto;display:flex;flex-direction:column;gap:20px;
+padding:calc(16px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom))}
+button,select{font:inherit;color:inherit;touch-action:manipulation}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+h1{font:600 34px/1.3 var(--mincho)}
+h2{font-size:17px}
+.count{font-size:16px}.count b{font-size:30px;font-variant-numeric:tabular-nums}
+.start{display:flex;gap:10px;flex-wrap:wrap}
+.start label{flex:1 1 180px;font-size:14px}
+select{display:block;width:100%;height:52px;padding:0 12px;border:2px solid var(--green);border-radius:6px;background:var(--paper);font-size:17px}
+.main{min-height:52px;padding:8px 24px;border:0;border-radius:6px;background:var(--green);color:#fff;font-size:18px;font-weight:600}
+.start .main{flex:1 1 180px;align-self:flex-end}
+.plain{min-height:44px;padding:6px 14px;border:0;background:none;color:var(--green);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(10,1fr);gap:4px}
+.grid button{aspect-ratio:3/4;padding:0;border:1px solid var(--line);border-radius:3px;background:var(--paper);font-size:14px;font-variant-numeric:tabular-nums}
+.grid .ok{background:var(--green);border-color:var(--green);color:#fff}
+.grid .ng{border:2px solid var(--red);color:var(--red)}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:14px}
+.key i{display:inline-block;width:13px;height:17px;margin-right:6px;vertical-align:-3px;border:1px solid var(--line);border-radius:2px;background:var(--paper)}
+.key .ok{background:var(--green)}.key .ng{border:2px solid var(--red)}
+.bar{display:flex;justify-content:space-between;align-items:center}
+.poem{font-family:var(--mincho);writing-mode:vertical-rl;line-height:2.1;white-space:nowrap}
+.poem span{display:block}
+rt{font-size:.5em;font-weight:400}
+.yomi{align-self:center;display:flex;align-items:flex-start;justify-content:center;padding:18px 14px;border:3px solid var(--green);border-radius:5px;background:var(--paper)}
+.yomi .poem{font-size:24px}
+.result .main{flex:none;white-space:nowrap}
+.yomi .l2{padding-top:1.5em}.yomi .l3{padding-top:3em}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.card{display:flex;justify-content:center;align-items:center;min-height:226px;padding:10px 4px;border:3px solid var(--green);border-radius:5px;background:var(--paper)}
+.card .poem{font-size:20px}
+.card:disabled{opacity:.4;color:inherit;cursor:default}
+.card.right,.card.wrong{opacity:1}
+.card.right{box-shadow:0 0 0 4px var(--green)}
+.card.wrong{border-color:var(--red);border-style:dashed}
+.result{min-height:60px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.result b{font-size:20px}.bad{color:var(--red)}
+@media(max-width:639px){
+ .quiz{gap:10px;padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+ .quiz .yomi{padding:10px 12px}.quiz .yomi .poem{font-size:20px}
+ .quiz .l2{padding-top:1em}.quiz .l3{padding-top:2em}
+ .quiz .card .l2{padding-top:0}
+ .quiz .cards{gap:10px}.quiz .card{min-height:168px;padding:6px 4px}.quiz .card .poem{font-size:18px}
+}
+.who{text-align:center;font:18px/2 var(--mincho)}
+.list{list-style:none;padding:0;display:grid;gap:8px}
+.list button{width:100%;text-align:left;min-height:52px;padding:8px 14px;border:1px solid var(--line);border-radius:5px;background:var(--paper);font:18px/2 var(--mincho)}
+.stack{display:grid;gap:10px}
+.nav{display:flex;justify-content:space-between}
+@media(min-width:640px){
+ main{padding-left:28px;padding-right:28px}
+ .cards{grid-template-columns:repeat(4,1fr)}
+ .card{min-height:300px}.card .poem{font-size:25px}.yomi .poem{font-size:31px}.grid{gap:7px}.grid button{font-size:17px;aspect-ratio:1}
+}
