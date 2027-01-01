@@ -292,8 +292,10 @@ function detail(no, back = home) {
   { '[data-say]': el => readAloud(el, p.say), '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back) });
 }
 
-// ランダム再生: 上の句 → 考える時間 → 下の句 を、止めるまで続ける
+// ランダム再生: 上の句 → 考える時間 → 下の句（1〜2回）→ 次の歌まで待つ、を止めるまで続ける
 let gap = load('hyakunin-gap', 3);
+let times = load('hyakunin-times', 1); // 下の句を読む回数
+let next = load('hyakunin-next', 3); // 読み終わってから次の歌までの秒数。0 は自動で進まない
 function player(pool) {
   let list = shuffle(pool), i = 0, lock;
   const options = (o, v) => Object.entries(o).map(([k, t]) => `<option value="${k}"${k === String(v) ? ' selected' : ''}>${t}</option>`).join('');
@@ -314,13 +316,15 @@ function player(pool) {
   };
   async function run() {
     const p = list[i];
-    let paused = false;
+    let paused = false, ended = false;
     show(`
       <div class="bar"><button class="plain" data-quit>やめる</button><span>${i + 1} / ${list.length}首</span></div>
       <div class="yomi wait">${lines([...p.kami, ...p.shimo])}</div>
       <p class="tags" role="status">上の句</p>
       <div class="ctrl"><button class="sub" data-step="-1"${i ? '' : ' disabled'}>まえへ</button><button class="main" data-pause>止める</button><button class="sub" data-step="1">つぎへ</button></div>
       <div class="opts"><label>考える時間<select data-gap>${options({ 1: '1秒', 3: '3秒', 5: '5秒', 10: '10秒' }, gap)}</select></label>
+      <label>下の句を読む回数<select data-times>${options({ 1: '1回', 2: '2回' }, times)}</select></label>
+      <label>次の歌まで<select data-next>${options({ 1: '1秒', 3: '3秒', 5: '5秒', 10: '10秒', 15: '15秒', 30: '30秒', 0: '自動で進まない' }, next)}</select></label>
       <label>読む速さ<select data-rate>${options(Object.fromEntries(Object.entries(RATES).map(([k, v]) => [k, v[1]])), rate)}</select></label></div>`,
     {
       '[data-quit]': () => { sleep(); home(); },
@@ -328,10 +332,15 @@ function player(pool) {
       '[data-pause]': () => paused ? run() : stop(),
     }, 'player');
     app.querySelector('[data-gap]').addEventListener('change', e => { gap = +e.target.value; save('hyakunin-gap', gap); });
+    app.querySelector('[data-times]').addEventListener('change', e => { times = +e.target.value; save('hyakunin-times', times); });
+    app.querySelector('[data-next]').addEventListener('change', e => {
+      next = +e.target.value; save('hyakunin-next', next);
+      if (ended && next) go(1); // 待っているときに自動へかえたら、すぐ進む
+    });
     app.querySelector('[data-rate]').addEventListener('change', e => { rate = e.target.value; save('hyakunin-rate', rate); });
     const status = app.querySelector('.tags');
     const stop = text => {
-      hush(); sleep(); paused = true;
+      hush(); sleep(); paused = true; ended = false;
       app.querySelector('[data-pause]').textContent = 'つづける';
       status.textContent = text || '止めています';
     };
@@ -347,10 +356,19 @@ function player(pool) {
     app.querySelector('.yomi').classList.remove('wait');
     status.innerHTML = kimariTag(p);
     app.insertAdjacentHTML('beforeend', note(p));
-    const ok2 = await say(p.say[1]);
-    if (my !== playing) return;
-    if (!ok2) return stop(NO_SOUND);
-    await wait(3);
+    for (let n = 0; n < times; n++) {
+      if (n) await wait(1);
+      if (my !== playing) return;
+      const ok2 = await say(p.say[1]);
+      if (my !== playing) return;
+      if (!ok2) return stop(NO_SOUND);
+    }
+    if (!next) {
+      sleep(); paused = ended = true;
+      app.querySelector('[data-pause]').textContent = 'もう一度';
+      return;
+    }
+    await wait(next);
     if (my === playing) go(1);
   }
   run();
