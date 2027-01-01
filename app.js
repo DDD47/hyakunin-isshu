@@ -11,12 +11,20 @@ const mark = s => s.replace(/\{(.*?)\|(.*?)\}/g, '{$1=$2}');
 const TOKEN = /([一-龥々]+)\[(.*?)\]|\{(.*?)=(.*?)\}/g;
 const ruby = s => s.replace(TOKEN, (_, k, y, k2, y2) => `<ruby>${k || k2}<rt>${y || y2}</rt></ruby>`);
 const kana = s => s.replace(TOKEN, (_, k, y, k2, y2) => y || y2).replace(/\//g, '');
+// 読み上げ用。助詞の「は」は「わ」、「を」は「お」にする（ちはやぶる・いまはた などは「は」のまま）
+const spoken = s => s.split('/').map(l => {
+  const lit = t => t.replace(/は(?!やぶ|やみ|かる|げし|た(?!だ))/g, 'わ').replace(/を/g, 'お');
+  let out = '', last = 0;
+  for (const m of l.matchAll(TOKEN)) { out += lit(l.slice(last, m.index)) + (m[2] || m[4]); last = m.index + m[0].length; }
+  return out + lit(l.slice(last));
+}).join('、');
 const NOTES = NOTES_RAW.trim().split('\n').map(l => l.split('|'));
 const POEMS = POEMS_RAW.trim().split('\n').map((line, i) => {
   const [no, who, kami, shimo] = mark(line).split('|');
   return {
     no: +no, who: ruby(who), kami: kami.split('/').map(ruby), shimo: shimo.split('/').map(ruby),
     yomi: kana(kami).replace(/^おうこ/, 'おおこ'), // 44番は「おおことの」と読む
+    say: [spoken(kami), spoken(shimo)],
     meaning: ruby(NOTES[i][1]), scene: NOTES[i][2],
   };
 });
@@ -60,6 +68,53 @@ function record(p, ok) {
   save('hyakunin-v2', log);
 }
 
+// ---------- 読み上げ ----------
+const synth = window.speechSynthesis;
+const RATES = { slow: [0.6, 'ゆっくり'], mid: [0.8, 'ふつう'], fast: [1, 'はやい'] };
+let rate = load('hyakunin-rate', 'mid');
+if (!RATES[rate]) rate = 'mid';
+let playing = 0; // 画面がかわるか止めると増える。古い読み上げの続きを動かさないための番号
+let utter; // 読み終わる前に消されないように持っておく
+function hush() {
+  playing++;
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
+}
+function voice() {
+  const ja = synth.getVoices().filter(v => v.lang.replace('_', '-').startsWith('ja'));
+  return ja.find(v => /Kyoko|O-ren|Google/i.test(v.name)) || ja[0];
+}
+// 読み終わると true、音が出せないと false
+const say = text => new Promise(done => {
+  if (!synth) return done(false);
+  utter = new SpeechSynthesisUtterance(text);
+  utter.lang = 'ja-JP';
+  utter.rate = RATES[rate][0];
+  const v = voice();
+  if (v) utter.voice = v;
+  const limit = setTimeout(() => done(true), 6000 + text.length * 700); // 終わりの合図が来ない端末への備え
+  utter.onend = () => { clearTimeout(limit); done(true); };
+  utter.onerror = () => { clearTimeout(limit); done(false); };
+  synth.speak(utter);
+});
+const wait = sec => new Promise(done => setTimeout(done, sec * 1000));
+const NO_SOUND = '音が出せませんでした。もう一度おしてみてください。';
+// ボタンをおすと読み、読んでいる間におすと止まる
+async function readAloud(button, parts) {
+  const on = button.getAttribute('aria-pressed') === 'true';
+  hush();
+  const label = button.dataset.label ||= button.textContent;
+  const set = v => { button.setAttribute('aria-pressed', v); button.textContent = v ? '止める' : label; };
+  if (on) return set(false);
+  set(true);
+  const my = playing;
+  for (const t of parts) {
+    const ok = await say(t);
+    if (my !== playing) return;
+    if (!ok) { button.insertAdjacentHTML('afterend', `<span class="bad" role="alert">${NO_SOUND}</span>`); break; }
+  }
+  set(false);
+}
+
 // ---------- 画面 ----------
 const app = document.getElementById('app');
 let name = load('hyakunin-name', '');
@@ -83,6 +138,7 @@ const lines = a => `<div class="poem">${a.map((l, i) => `<span class="l${i + 1}"
 const note = p => `<figure class="note">${drawScene(p.scene)}<figcaption>${p.meaning}</figcaption></figure>`;
 const kimariTag = p => `<span class="kimari"><b>${p.kimari.length}字決まり</b>「${p.kimari}」</span>`;
 function show(html, actions, cls = '') {
+  hush();
   app.className = cls;
   app.innerHTML = html;
   for (const [sel, fn] of Object.entries(actions))
@@ -128,6 +184,7 @@ function home() {
     <div class="start">
       <label>どの歌にする？<select>${opts}</select></label>
       <button class="main" data-go>クイズをはじめる</button>
+      <button class="sub" data-play>ランダム再生</button>
     </div>
     <div class="head"><h2>歌の一覧</h2><div class="seg" role="group" aria-label="ならべ方">
       <button data-order="no" aria-pressed="${order === 'no'}">番号順</button><button data-order="kimari" aria-pressed="${order !== 'no'}">決まり字順</button></div></div>
@@ -136,6 +193,7 @@ function home() {
     <button class="plain" data-name>名前をかえる</button>`,
   {
     '[data-go]': () => quiz(pick(inRange())),
+    '[data-play]': () => player(inRange()),
     '[data-review]': () => quiz(shuffle(dues.slice(0, 10))),
     '[data-no]': el => detail(+el.dataset.no),
     '[data-order]': el => {
@@ -174,15 +232,20 @@ function quiz(set, i = 0, missed = []) {
   const p = set[i];
   const choices = shuffle([p, ...shuffle(POEMS.filter(q => q !== p)).slice(0, 3)]);
   show(`
-    <div class="bar"><button class="plain" data-quit>やめる</button><span>${i + 1} / ${set.length}問</span></div>
+    <div class="bar"><button class="plain" data-quit>やめる</button><button class="sub" data-say>上の句を聞く</button><span>${i + 1} / ${set.length}問</span></div>
     <div class="yomi">${lines(p.kami)}</div>
     <div class="result" role="status"><b>つづきはどれ？</b></div>
     <div class="cards">${choices.map(c => `<button class="card" data-c="${c.no}">${lines(c.shimo)}</button>`).join('')}</div>`,
   {
     '[data-quit]': home,
+    '[data-say]': el => readAloud(el, app.querySelector('.right') ? p.say : p.say.slice(0, 1)),
     '[data-c]': el => {
       const ok = +el.dataset.c === p.no;
       record(p, ok);
+      hush();
+      const s = app.querySelector('[data-say]');
+      s.setAttribute('aria-pressed', false);
+      s.textContent = s.dataset.label = '歌を聞く';
       app.querySelectorAll('.card').forEach(c => {
         c.disabled = true;
         if (+c.dataset.c === p.no) c.classList.add('right');
@@ -222,17 +285,88 @@ function detail(no, back = home) {
     <div class="bar"><button class="plain" data-back>もどる</button><span>${no}番</span></div>
     <p class="tags">${kimariTag(p)}<span class="badge ${s}">${LABEL[s]}${s === 'ok' ? `（復習は${days === 1 ? '明日' : days + '日後'}）` : ''}</span></p>
     <div class="yomi">${lines([...p.kami, ...p.shimo])}</div>
+    <button class="sub center" data-say>歌を聞く</button>
     <p class="who">${p.who}</p>
     ${note(p)}
     <div class="nav">${prev ? `<button class="plain" data-to="${prev.no}">まえの歌</button>` : '<span></span>'}${next ? `<button class="plain" data-to="${next.no}">つぎの歌</button>` : ''}</div>`,
-  { '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back) });
+  { '[data-say]': el => readAloud(el, p.say), '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back) });
 }
+
+// ランダム再生: 上の句 → 考える時間 → 下の句 を、止めるまで続ける
+let gap = load('hyakunin-gap', 3);
+function player(pool) {
+  let list = shuffle(pool), i = 0, lock;
+  const options = (o, v) => Object.entries(o).map(([k, t]) => `<option value="${k}"${k === String(v) ? ' selected' : ''}>${t}</option>`).join('');
+  const awake = async () => {
+    try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+    if (app.className !== 'player') sleep(); // 許可を待つ間に画面を出たとき
+  };
+  const sleep = () => { lock?.release().catch(() => {}); lock = null; };
+  const go = step => {
+    i += step;
+    if (i < 0) i = 0;
+    if (i >= list.length) {
+      const last = list[list.length - 1];
+      list = shuffle(pool); i = 0;
+      if (list.length > 1 && list[0] === last) list.push(list.shift()); // 同じ歌が続かないように
+    }
+    run();
+  };
+  async function run() {
+    const p = list[i];
+    let paused = false;
+    show(`
+      <div class="bar"><button class="plain" data-quit>やめる</button><span>${i + 1} / ${list.length}首</span></div>
+      <div class="yomi wait">${lines([...p.kami, ...p.shimo])}</div>
+      <p class="tags" role="status">上の句</p>
+      <div class="ctrl"><button class="sub" data-step="-1"${i ? '' : ' disabled'}>まえへ</button><button class="main" data-pause>止める</button><button class="sub" data-step="1">つぎへ</button></div>
+      <div class="opts"><label>考える時間<select data-gap>${options({ 1: '1秒', 3: '3秒', 5: '5秒', 10: '10秒' }, gap)}</select></label>
+      <label>読む速さ<select data-rate>${options(Object.fromEntries(Object.entries(RATES).map(([k, v]) => [k, v[1]])), rate)}</select></label></div>`,
+    {
+      '[data-quit]': () => { sleep(); home(); },
+      '[data-step]': el => go(+el.dataset.step),
+      '[data-pause]': () => paused ? run() : stop(),
+    }, 'player');
+    app.querySelector('[data-gap]').addEventListener('change', e => { gap = +e.target.value; save('hyakunin-gap', gap); });
+    app.querySelector('[data-rate]').addEventListener('change', e => { rate = e.target.value; save('hyakunin-rate', rate); });
+    const status = app.querySelector('.tags');
+    const stop = text => {
+      hush(); sleep(); paused = true;
+      app.querySelector('[data-pause]').textContent = 'つづける';
+      status.textContent = text || '止めています';
+    };
+    stopPlayer = stop;
+    if (!lock) awake();
+    const my = playing;
+    const ok = await say(p.say[0]);
+    if (my !== playing) return;
+    if (!ok) return stop(NO_SOUND);
+    status.textContent = '下の句は？';
+    await wait(gap);
+    if (my !== playing) return;
+    app.querySelector('.yomi').classList.remove('wait');
+    status.innerHTML = kimariTag(p);
+    app.insertAdjacentHTML('beforeend', note(p));
+    const ok2 = await say(p.say[1]);
+    if (my !== playing) return;
+    if (!ok2) return stop(NO_SOUND);
+    await wait(3);
+    if (my === playing) go(1);
+  }
+  run();
+}
+let stopPlayer;
 
 applyName();
 if (name || Object.keys(log).length) home(); else naming();
 // 日付がかわってから開きなおしたとき、今日の復習を出しなおす
 let shownDay = today();
 document.addEventListener('visibilitychange', () => {
+  // 画面を閉じると音声が途中で切れるので、止めておく
+  if (document.hidden) {
+    if (app.className === 'player') stopPlayer();
+    else app.querySelector('[data-say][aria-pressed=true]')?.click();
+  }
   if (!document.hidden && shownDay !== today()) {
     shownDay = today();
     if (app.querySelector('[data-go]')) home();

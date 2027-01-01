@@ -15,6 +15,14 @@ h2{font-size:17px}
 .start label{flex:1 1 180px;font-size:14px}
 select{display:block;width:100%;height:52px;padding:0 12px;border:2px solid var(--green);border-radius:6px;background:var(--paper);font-size:17px}
 .main{min-height:52px;padding:8px 24px;border:0;border-radius:6px;background:var(--green);color:#fff;font-size:18px;font-weight:600}
+.sub{min-height:44px;padding:6px 16px;border:2px solid var(--green);border-radius:6px;background:var(--paper);color:var(--green);font-weight:600}
+.sub:disabled{opacity:.4}
+.sub[aria-pressed=true]{background:var(--green);color:#fff}
+.start .sub{flex:1 1 180px;align-self:flex-end;min-height:52px;font-size:18px}
+.center{align-self:center}
+.wait .l4,.wait .l5{visibility:hidden}
+.ctrl{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:10px}.ctrl .main{padding:8px}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:14px}
 .start .main{flex:1 1 180px;align-self:flex-end}
 .plain{min-height:44px;padding:6px 14px;border:0;background:none;color:var(--green);font-weight:600}
 .meter{display:flex;height:14px;margin-top:6px;border-radius:7px;overflow:hidden;background:var(--paper);border:1px solid var(--line)}
