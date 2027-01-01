@@ -25,6 +25,7 @@ const POEMS = POEMS_RAW.trim().split('\n').map((line, i) => {
     no: +no, who: ruby(who), kami: kami.split('/').map(ruby), shimo: shimo.split('/').map(ruby),
     yomi: kana(kami).replace(/^おうこ/, 'おおこ'), // 44番は「おおことの」と読む
     say: [spoken(kami), spoken(shimo)],
+    sound: [kami, shimo].map(s => s.split('/').map(kana)), // 声の判定用の読み
     meaning: ruby(NOTES[i][1]), scene: NOTES[i][2],
   };
 });
@@ -33,6 +34,8 @@ for (const p of POEMS) {
   let n = 1;
   while (POEMS.some(q => q !== p && q.yomi.startsWith(p.yomi.slice(0, n)))) n++;
   p.kimari = p.yomi.slice(0, n);
+  // 声のテストで先に読む句の数。出だしが同じ歌（朝ぼらけ など）は2句読んで区別する
+  p.lead = p.sound[0][0].length >= n ? 1 : 2;
 }
 // 決まり字の順: 字数 → 「むすめふさほせ うつしもゆ…」の伝統の並び → 五十音
 const HEAD = 'むすめふさほせうつしもゆいちひきはやよかみたこおわなあ';
@@ -54,18 +57,29 @@ const state = p => {
   return !r ? 'new' : due(p) ? 'due' : r.n >= 2 ? 'ok' : r.n ? 'try' : 'ng';
 };
 const LABEL = { ok: 'おぼえた', due: '今日復習', try: 'あと1回', ng: 'にがて', new: 'まだ' };
-function record(p, ok) {
+// sure: 声で言えた・自分で「おぼえた」をおした。2回待たずに「おぼえた」にする
+function record(p, ok, sure) {
   const r = log[p.no] ||= { n: 0 };
   if (!ok) {
     r.n = 0;
     if (r.lv) r.lv = Math.floor(r.lv / 2); // わすれたら段階を半分にもどす
   } else if (r.n < 2) {
-    if (++r.n === 2) { r.lv = Math.max(1, r.lv || 0); r.due = today() + STEPS[r.lv - 1]; }
+    r.n = sure ? 2 : r.n + 1;
+    if (r.n === 2) { r.lv = Math.max(1, r.lv || 0); r.due = today() + STEPS[r.lv - 1]; }
   } else if (due(p)) {
     r.lv = Math.min(STEPS.length, r.lv + 1);
     r.due = today() + STEPS[r.lv - 1];
   }
   save('hyakunin-v2', log);
+}
+
+// 押しまちがえても選びなおせるように、画面を出したときの記録から数えなおす
+function keeper(p) {
+  const before = log[p.no] && { ...log[p.no] };
+  return ok => {
+    if (before) log[p.no] = { ...before }; else delete log[p.no];
+    record(p, ok, true);
+  };
 }
 
 // ---------- 読み上げ ----------
@@ -75,8 +89,11 @@ let rate = load('hyakunin-rate', 'mid');
 if (!RATES[rate]) rate = 'mid';
 let playing = 0; // 画面がかわるか止めると増える。古い読み上げの続きを動かさないための番号
 let utter; // 読み終わる前に消されないように持っておく
+let mic; // 聞きとり中のマイク
 function hush() {
   playing++;
+  mic?.cancel();
+  mic = null;
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
 }
 function voice() {
@@ -184,6 +201,7 @@ function home() {
     <div class="start">
       <label>どの歌にする？<select>${opts}</select></label>
       <button class="main" data-go>クイズをはじめる</button>
+      <button class="main" data-voice>声でテスト</button>
       <button class="sub" data-play>ランダム再生</button>
     </div>
     <div class="head"><h2>歌の一覧</h2><div class="seg" role="group" aria-label="ならべ方">
@@ -193,6 +211,7 @@ function home() {
     <button class="plain" data-name>名前をかえる</button>`,
   {
     '[data-go]': () => quiz(pick(inRange())),
+    '[data-voice]': () => voiceTest(pick(inRange())),
     '[data-play]': () => player(inRange()),
     '[data-review]': () => quiz(shuffle(dues.slice(0, 10))),
     '[data-no]': el => detail(+el.dataset.no),
@@ -262,7 +281,7 @@ function quiz(set, i = 0, missed = []) {
   }, 'quiz');
 }
 
-function finish(set, missed) {
+function finish(set, missed, again = quiz) {
   show(`
     <div><h1>${set.length}問中 ${set.length - missed.length}問 正解</h1>
     <p>${missed.length ? 'まちがえた歌を見なおしてみよう。' : 'ぜんぶ正解！'}</p></div>
@@ -270,9 +289,9 @@ function finish(set, missed) {
     <div class="stack">${missed.length ? '<button class="main" data-retry>まちがえた歌をもう一度</button>' : ''}
     <button class="${missed.length ? 'plain' : 'main'}" data-home>はじめの画面へ</button></div>`,
   {
-    '[data-retry]': () => quiz(shuffle(missed)),
+    '[data-retry]': () => again(shuffle(missed)),
     '[data-home]': home,
-    '[data-no]': el => detail(+el.dataset.no, () => finish(set, missed)),
+    '[data-no]': el => detail(+el.dataset.no, () => finish(set, missed, again)),
   });
 }
 
@@ -280,16 +299,122 @@ function detail(no, back = home) {
   const p = POEMS[no - 1];
   const list = order === 'no' ? POEMS : BY_KIMARI;
   const at = list.indexOf(p), prev = list[at - 1], next = list[at + 1];
-  const s = state(p), days = learned(p) ? log[no].due - today() : 0;
+  const badge = () => {
+    const s = state(p), days = learned(p) ? log[no].due - today() : 0;
+    return `<span class="badge ${s}">${LABEL[s]}${s === 'ok' ? `（復習は${days === 1 ? '明日' : days + '日後'}）` : ''}</span>`;
+  };
+  const keep = keeper(p);
+  const press = () => app.querySelectorAll('[data-keep]').forEach(b =>
+    b.setAttribute('aria-pressed', b.dataset.keep === '1' ? state(p) === 'ok' : state(p) === 'ng'));
   show(`
     <div class="bar"><button class="plain" data-back>もどる</button><span>${no}番</span></div>
-    <p class="tags">${kimariTag(p)}<span class="badge ${s}">${LABEL[s]}${s === 'ok' ? `（復習は${days === 1 ? '明日' : days + '日後'}）` : ''}</span></p>
+    <p class="tags">${kimariTag(p)}<span data-badge role="status">${badge()}</span></p>
     <div class="yomi">${lines([...p.kami, ...p.shimo])}</div>
-    <button class="sub center" data-say>歌を聞く</button>
+    <div class="pair"><button class="sub" data-keep="1">おぼえた</button><button class="sub" data-keep="0">まだおぼえていない</button></div>
+    <div class="pair"><button class="sub" data-say>歌を聞く</button><button class="sub" data-voice>声でテスト</button></div>
     <p class="who">${p.who}</p>
     ${note(p)}
     <div class="nav">${prev ? `<button class="plain" data-to="${prev.no}">まえの歌</button>` : '<span></span>'}${next ? `<button class="plain" data-to="${next.no}">つぎの歌</button>` : ''}</div>`,
-  { '[data-say]': el => readAloud(el, p.say), '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back) });
+  {
+    '[data-say]': el => readAloud(el, p.say),
+    '[data-keep]': el => { keep(el.dataset.keep === '1'); app.querySelector('[data-badge]').innerHTML = badge(); press(); },
+    '[data-voice]': () => voiceTest([p], () => detail(no, back)),
+    '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back),
+  });
+  press();
+}
+
+// 声でテスト: 歌の出だしを読む → つづきを声に出して言う → 聞きとって判定する
+function voiceTest(set, back = home) {
+  const start = () => { save('hyakunin-mic', true); recite(set, back); };
+  if (!Recognition || load('hyakunin-mic', false)) return recite(set, back);
+  show(`<h1>声でテスト</h1>
+    <p>歌の出だしが流れます。「つづきをどうぞ」と出たら、下の句のおわりまで声に出して言ってください。言えたかどうかをアプリが判定します。</p>
+    <p>はじめに、マイクと音声認識を使ってよいか聞かれます。声は文字にするために、Appleなどの音声認識サービスに送られることがあります。このアプリは声を保存しません。</p>
+    <div class="stack"><button class="main" data-start>はじめる</button><button class="plain" data-back>もどる</button></div>`,
+  { '[data-start]': start, '[data-back]': back });
+}
+const MIC_HELP = {
+  'not-allowed': 'マイクを使えませんでした。ブラウザの設定で、マイクと音声認識を許可してください。',
+  'service-not-allowed': '音声認識を使えませんでした。ホーム画面から開いているときは、Safariで開くと使えることがあります。',
+  network: '音声認識にはインターネットが必要です。',
+  'audio-capture': 'マイクが見つかりませんでした。',
+  silent: '声を聞きとれませんでした。',
+};
+async function recite(set, back, i = 0, missed = [], kept) {
+  if (i >= set.length) return back === home ? finish(set, missed, s => voiceTest(s)) : back();
+  const p = set[i], keep = kept || keeper(p), all = [...p.kami, ...p.shimo];
+  const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  show(`
+    <div class="bar"><button class="plain" data-quit>やめる</button><span>${i + 1} / ${set.length}首</span></div>
+    <div class="yomi lead${p.lead}">${lines(all)}</div>
+    <p class="say" role="status">出だしを聞いてね</p>
+    <p class="heard" aria-live="off"></p>
+    <div class="stack" data-act></div>`, { '[data-quit]': back }, 'recite');
+  const my = playing;
+  const status = app.querySelector('.say'), heard = app.querySelector('.heard'), act = app.querySelector('[data-act]');
+  const buttons = (html, fns) => {
+    act.innerHTML = html;
+    for (const [k, fn] of Object.entries(fns)) act.querySelector(`[data-${k}]`).addEventListener('click', fn);
+  };
+  const again = () => recite(set, back, i, missed, keep); // 言いなおしは、はじめの記録から数える
+  const go = ok => recite(set, back, i + 1, ok ? missed : [...missed, p]);
+  const nextLabel = i + 1 < set.length ? 'つぎへ' : back === home ? 'けっかを見る' : 'おわる';
+  const open = () => {
+    app.querySelector('.yomi').classList.remove('lead1', 'lead2');
+    app.insertAdjacentHTML('beforeend', `<p class="tags">${kimariTag(p)}</p>${note(p)}`);
+  };
+  // 判定が出たあと。聞きまちがいのときは自分で直せる
+  const result = (ok, text, fix) => {
+    keep(ok);
+    status.innerHTML = `<b class="${ok ? '' : 'bad'}">${text}</b>`;
+    buttons(`<button class="main" data-next>${nextLabel}</button>
+      <div class="pair">${ok ? '' : '<button class="sub" data-again>もう一度言う</button>'}<button class="sub" data-fix>${ok ? '言えなかった' : '言えていた'}</button></div>`, {
+      next: () => go(ok),
+      ...(ok ? {} : { again }),
+      fix: () => result(!ok, ok ? '「にがて」に入れました' : '「おぼえた」にしました'),
+    });
+    act.querySelector('[data-next]').focus({ preventScroll: true });
+  };
+  // 声を判定できないときは、答えを見て自分で決める
+  const self = text => {
+    status.innerHTML = `<b>${text || 'つづきを声に出して言ってみよう'}</b>`;
+    buttons(`${Recognition ? '<button class="main" data-again>もう一度言う</button>' : ''}<button class="sub" data-look>答えを見て自分で決める</button>`, {
+      ...(Recognition ? { again } : {}),
+      look: () => {
+        open();
+        status.innerHTML = '<b>つづきを言えた？</b>';
+        buttons('<div class="pair"><button class="main" data-yes>言えた</button><button class="sub" data-no>言えなかった</button></div>', {
+          yes: () => result(true, '「おぼえた」にしました'),
+          no: () => result(false, '「にがて」に入れました'),
+        });
+      },
+    });
+  };
+  for (const t of p.say[0].split('、').slice(0, p.lead)) {
+    const ok = await say(t);
+    if (my !== playing) return;
+    if (!ok) break; // 音が出なくても、出だしは見えているのでつづける
+  }
+  if (!Recognition) return self();
+  status.innerHTML = '<b class="live">つづきをどうぞ</b>';
+  const session = mic = listen({
+    onText: t => { heard.textContent = `聞こえたことば：${t}`; },
+    enough: texts => likeness(texts[0], p.sound[1].join('')) >= 0.9,
+  });
+  buttons('<button class="main" data-done>言いおわった</button><button class="plain" data-giveup>わからない</button>', {
+    done: () => session.stop(),
+    giveup: () => { session.cancel(); open(); result(false, '答えを見ておぼえよう'); },
+  });
+  const { texts, error } = await session.done;
+  if (my !== playing || error === 'cancel') return;
+  mic = null;
+  if (error) return self((MIC_HELP[error] || '声を聞きとれませんでした。') + (error === 'silent' && installed ? 'ホーム画面から開いているときは、Safariで開くと使えることがあります。' : ''));
+  const j = judge(p, texts);
+  open();
+  j.lines.forEach((ok, k) => { if (!ok && k >= (j.ok ? 3 : p.lead)) app.querySelector(`.yomi .l${k + 1}`).classList.add('miss'); });
+  result(j.ok, j.ok ? 'おぼえています！' : 'もう少し！');
+  if (app.querySelector('.miss')) heard.insertAdjacentHTML('beforeend', '<br>赤い句は、うまく聞きとれませんでした。');
 }
 
 // ランダム再生: 上の句 → 考える時間 → 下の句（1〜2回）→ 次の歌まで待つ、を止めるまで続ける
@@ -383,6 +508,7 @@ document.addEventListener('visibilitychange', () => {
   // 画面を閉じると音声が途中で切れるので、止めておく
   if (document.hidden) {
     if (app.className === 'player') stopPlayer();
+    else if (mic) mic.stop();
     else app.querySelector('[data-say][aria-pressed=true]')?.click();
   }
   if (!document.hidden && shownDay !== today()) {
