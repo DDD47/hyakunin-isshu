@@ -1,14 +1,15 @@
 'use strict';
 const DAY = 864e5;
-// おぼえたあと、つぎに復習するまでの日数。正解するたびに右へ進む
-const PACES = { short: [1, 2, 4, 7, 14, 30, 60], mid: [1, 3, 7, 14, 30, 60, 120], long: [2, 5, 10, 21, 45, 90, 180] };
+// 正解してから、つぎに復習するまでの日数。最後の日数をあけて言えたら「ばっちり」で、もう復習に出さない
+const PACES = { short: [1, 2, 4, 7, 14], mid: [1, 3, 7, 14, 30], long: [2, 5, 10, 20, 45] };
+const OK = 4, BEST = 6; // 「おぼえた」「ばっちり」になる段階
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / DAY);
 
 // ---------- 設定 ----------
-// size: 1回の問題数（0は全部） need: クイズで何回つづけて正解したら「おぼえた」か pace: 復習の間隔 strict: 声の判定のきびしさ
-const conf = { size: 10, need: 2, pace: 'mid', strict: 0.65, ...load('hyakunin-conf', {}) };
+// size: 1回の問題数（0は全部） pace: 復習の間隔 strict: 声の判定のきびしさ
+const conf = { size: 10, pace: 'mid', strict: 0.65, ...load('hyakunin-conf', {}) };
 const steps = () => PACES[conf.pace] || PACES.mid;
 const few = a => conf.size ? a.slice(0, conf.size) : a;
 const options = (o, v) => o.map(([k, t]) => `<option value="${k}"${String(k) === String(v) ? ' selected' : ''}>${t}</option>`).join('');
@@ -50,60 +51,82 @@ const BY_KIMARI = [...POEMS].sort((a, b) => a.kimari.length - b.kimari.length ||
   HEAD.indexOf(a.yomi[0]) - HEAD.indexOf(b.yomi[0]) || (a.kimari < b.kimari ? -1 : 1));
 
 // ---------- 記録 ----------
-// { 番号: { n: 連続正解数, lv: 復習の段階(1〜7), due: つぎに復習する日（おぼえた歌だけにある） } }
+// { 番号: { lv: 段階(0〜6), due: つぎに復習する日, back: わすれる前の段階の半分 } }
+// 段階は「日をあけて思い出せた回数」。同じ日に何回正解しても1つしか進まない
+//   0 にがて / 1〜3 おぼえかけ / 4〜5 おぼえた（進むには声で言えること） / 6 ばっちり（復習なし）
 let log = load('hyakunin-v2', null);
 if (!log) {
   log = {};
-  for (const [no, n] of Object.entries(load('hyakunin-v1', {})))
-    log[no] = n >= 2 ? { n: 2, lv: 1, due: today() } : { n };
+  for (const [no, n] of Object.entries(load('hyakunin-v1', {}))) log[no] = n >= 2 ? { n: 2, lv: 1, due: today() } : { n };
 }
-for (const x of Object.values(log)) if (x.n < 2) delete x.due; // 前の版の記録には、わすれた歌にも日付が残っている
+// 前の版の記録（n: 連続正解数）を、いまの段階になおす
+function renew(old) {
+  for (const [no, x] of Object.entries(old)) {
+    if (x.n === undefined) continue;
+    const lv = x.n >= 2 ? Math.min(BEST, x.lv || 1) : x.n ? 1 : 0;
+    old[no] = { lv };
+    if (lv && lv < BEST) old[no].due = x.n >= 2 ? x.due : today();
+    if (x.n < 2 && x.lv) old[no].back = Math.min(3, x.lv);
+  }
+  return old;
+}
+renew(log);
 // 勉強した歌の番号。はじめて開いたときは、記録がある歌を勉強したことにする
 let studied = new Set(load('hyakunin-studied', null) || Object.keys(log).map(Number));
 const store = () => { save('hyakunin-v2', log); save('hyakunin-studied', [...studied]); };
-const learned = p => log[p.no]?.due !== undefined;
-const due = p => learned(p) && log[p.no].due <= today();
-const state = p => {
-  const r = log[p.no];
-  return !r ? (studied.has(p.no) ? 'st' : 'new') : due(p) ? 'due' : learned(p) ? 'ok' : r.n ? 'try' : 'ng';
+const level = p => log[p.no]?.lv || 0;
+const due = p => log[p.no]?.due <= today();
+const stage = p => {
+  const lv = level(p);
+  return !log[p.no] ? (studied.has(p.no) ? 'st' : 'new') : lv >= BEST ? 'best' : lv >= OK ? 'ok' : lv ? 'try' : 'ng';
 };
-const LABEL = { ok: 'おぼえた', due: '今日復習', try: 'あと少し', ng: 'にがて', st: '勉強した', new: 'まだ' };
-// sure: 声で言えた・自分で「おぼえた」をおした。2回待たずに「おぼえた」にする
-function record(p, ok, sure) {
-  const r = log[p.no] ||= { n: 0 };
+const state = p => due(p) ? 'due' : stage(p);
+const LABEL = { best: 'ばっちり', ok: 'おぼえた', due: '今日復習', try: 'おぼえかけ', ng: 'にがて', st: '勉強した', new: 'まだ' };
+// 今日の復習に出す歌: 予定の日がきた歌と、まちがえたままの歌
+const review = p => due(p) || (studied.has(p.no) && stage(p) === 'ng');
+const needVoice = p => level(p) >= OK; // 4択はまぐれで当たるので、ここから先は声で確かめる
+function setLevel(r, lv) {
+  r.lv = lv;
+  if (lv && lv < BEST) r.due = today() + steps()[lv - 1]; else delete r.due;
+}
+function record(p, ok, voice) {
+  const first = !log[p.no];
+  const r = log[p.no] ||= { lv: 0 };
   if (!ok) {
-    r.n = 0;
-    delete r.due;
-    if (r.lv) r.lv = Math.floor(r.lv / 2); // わすれたら段階を半分にもどす
-  } else if (!learned(p)) {
-    r.n++;
-    if (sure || r.n >= conf.need) {
-      r.n = Math.max(2, r.n);
-      r.lv = Math.max(1, r.lv || 0);
-      r.due = today() + steps()[r.lv - 1];
-      studied.add(p.no);
+    // わすれたら「にがて」へ。翌日に思い出せたら、前の半分の段階から再開する
+    if (r.lv) r.back = Math.floor(Math.max(r.lv, r.back || 0) / 2);
+    setLevel(r, 0);
+  } else {
+    studied.add(p.no);
+    if (!r.lv) setLevel(r, first && voice ? 2 : 1); // はじめてのテストで声で言えた歌は、1つ先から
+    else if (due(p) && (voice || !needVoice(p))) {
+      setLevel(r, Math.max(r.lv + 1, r.back || 0));
+      delete r.back;
     }
-  } else if (due(p)) {
-    r.lv = Math.min(steps().length, r.lv + 1);
-    r.due = today() + steps()[r.lv - 1];
   }
   store();
 }
-// しるしを直接つけかえる（設定の「しるしを直す」用）
+// テストのあとに出す、つぎの予定
+function plan(p) {
+  if (stage(p) === 'best') return '「ばっちり」の歌です。もう復習には出ません。';
+  if (stage(p) === 'ng') return '今日のうちに、もう一度やってみよう。';
+  if (due(p)) return needVoice(p) ? '「声でテスト」で言えたら、つぎの段階へ進みます。' : '';
+  const d = log[p.no].due - today();
+  return `${LABEL[stage(p)]}　つぎの復習は${d === 1 ? '明日' : d + '日後'}`;
+}
+// しるしを直接つけかえる
 function setMark(p, to) {
   if (to === 'new') { studied.delete(p.no); delete log[p.no]; return; }
   studied.add(p.no);
   if (to === 'st') delete log[p.no];
-  if (to === 'ng') log[p.no] = { n: 0 };
-  if (to === 'ok' && !learned(p)) log[p.no] = { n: 2, lv: 1, due: today() + steps()[0] };
+  else if (stage(p) !== to) setLevel(log[p.no] = {}, { ng: 0, try: 1, ok: OK, best: BEST }[to]);
 }
-
 // 押しまちがえても選びなおせるように、画面を出したときの記録から数えなおす
-function keeper(p) {
+function keeper(p, act = ok => record(p, ok, true)) {
   const before = log[p.no] && { ...log[p.no] };
   return ok => {
     if (before) log[p.no] = { ...before }; else delete log[p.no];
-    record(p, ok, true);
+    act(ok);
   };
 }
 
@@ -189,17 +212,22 @@ function show(html, actions, cls = '') {
 }
 
 function inRange() {
-  if (range === 'done') return POEMS.filter(p => studied.has(p.no));
+  if (range === 'done') return POEMS.filter(p => studied.has(p.no) && stage(p) !== 'best');
+  if (range === 'best') return POEMS.filter(p => stage(p) === 'best');
   if (range === 'all') return POEMS;
-  if (range === 'weak') return POEMS.filter(p => state(p) === 'ng');
+  if (range === 'weak') return POEMS.filter(p => stage(p) === 'ng');
   if (range[0] === 'k') return POEMS.filter(p => p.kimari.length === +range[1]);
   return POEMS.filter(p => p.no >= +range && p.no < +range + 10);
 }
 function rangeOptions() {
   const opt = (v, t) => `<option value="${v}"${v === range ? ' selected' : ''}>${t}</option>`;
-  const weak = POEMS.filter(p => state(p) === 'ng').length;
+  const weak = POEMS.filter(p => stage(p) === 'ng').length;
   if (range === 'weak' && !weak) range = 'done';
-  return opt('done', `勉強した歌（${studied.size}首）`) + (weak ? opt('weak', `にがてな歌（${weak}首）`) : '') +
+  const best = POEMS.filter(p => stage(p) === 'best').length;
+  if (range === 'best' && !best) range = 'done';
+  const studying = POEMS.filter(p => studied.has(p.no) && stage(p) !== 'best').length;
+  return opt('done', `勉強した歌${best ? '・ばっちり以外' : ''}（${studying}首）`) +
+    (best ? opt('best', `力だめし・ばっちりの歌（${best}首）`) : '') + (weak ? opt('weak', `にがてな歌（${weak}首）`) : '') +
     `<optgroup label="番号">${Array.from({ length: 10 }, (_, i) => opt(String(i * 10 + 1), `${i * 10 + 1}〜${i * 10 + 10}番`)).join('')}</optgroup>` +
     `<optgroup label="決まり字">${[1, 2, 3, 4, 5, 6].map(n => opt('k' + n, `${n}字決まり（${POEMS.filter(p => p.kimari.length === n).length}首）`)).join('')}</optgroup>` +
     opt('all', '百首ぜんぶ');
@@ -209,21 +237,34 @@ const groups = () => order === 'no'
     ? Array.from({ length: 10 }, (_, i) => [`${i * 10 + 1}〜${i * 10 + 10}番`, POEMS.slice(i * 10, i * 10 + 10)])
     : [1, 2, 3, 4, 5, 6].map(n => [`${n}字決まり`, BY_KIMARI.filter(p => p.kimari.length === n)]);
 function board(extra = () => '') {
-  return groups().map(([t, ps], i) => `<section><h3>${t}<span>${extra(i) || `${ps.filter(learned).length} / ${ps.length}`}</span></h3>
+  return groups().map(([t, ps], i) => `<section><h3>${t}<span>${extra(i) || `${ps.filter(needVoice).length} / ${ps.length}`}</span></h3>
     <div class="grid ${order}" style="--n:${i + 1}">${ps.map(p => tile(p, order === 'no' ? p.no : p.kimari)).join('')}</div></section>`).join('');
+}
+
+// 日数は「復習の間隔」の設定に合わせて書く
+function meaning() {
+  const d = steps(), sum = n => d.slice(0, n).reduce((a, b) => a + b);
+  return `<dl>
+    <dt>おぼえかけ</dt><dd>1回正解した歌。${d[0]}日後、${d[1]}日後、${d[2]}日後にまた出ます。</dd>
+    <dt>おぼえた</dt><dd>${d[2]}日あけても思い出せた歌（早くて${sum(3)}日）。あと2回、${d[3]}日後と${d[4]}日後に声で確かめます。</dd>
+    <dt>ばっちり</dt><dd>${d[4]}日あけても声で言えた歌（早くて${sum(5)}日）。もう復習には出ません。</dd>
+    <dt>にがて</dt><dd>まちがえた歌。その日のうちにもう一度、つぎは${d[0] === 1 ? '翌日' : d[0] + '日後'}に出ます。</dd>
+    <dt>今日復習</dt><dd>今日が復習の日の歌。同じ日に何回正解しても、進むのは1つだけです。</dd></dl>`;
 }
 
 function home() {
   const count = s => POEMS.filter(p => state(p) === s).length;
-  const dues = POEMS.filter(due).sort((a, b) => log[a.no].due - log[b.no].due);
-  const nextDue = Math.min(...POEMS.filter(p => learned(p) && !due(p)).map(p => log[p.no].due - today()));
+  const at = s => POEMS.filter(p => stage(p) === s).length;
+  const dues = POEMS.filter(review).sort((a, b) => (log[a.no].due || 0) - (log[b.no].due || 0));
+  const byQuiz = dues.filter(p => !needVoice(p)), byVoice = dues.filter(needVoice);
+  const nextDue = Math.min(...POEMS.filter(p => log[p.no]?.due > today()).map(p => log[p.no].due - today()));
   const opts = rangeOptions();
   const fresh = (order === 'no' ? POEMS : BY_KIMARI).find(p => !studied.has(p.no));
   show(`
     <div><div class="top"><h1>${esc(title())}</h1><button class="sub" data-settings>設定</button></div>
-    <p class="count">おぼえた歌 <b>${POEMS.filter(learned).length}</b>首　勉強した歌 <b>${studied.size}</b>首</p>
-    <div class="meter" aria-hidden="true">${['ok', 'due', 'try', 'ng', 'st'].map(s => `<i class="${s}" style="width:${count(s)}%"></i>`).join('')}</div></div>
-    ${dues.length ? `<div class="review"><p><b>今日の復習は${dues.length}首</b><br>わすれかけたころに思い出すと、長くおぼえていられるよ。</p><button class="main" data-review>復習する</button></div>`
+    <p class="count"><span>ばっちり <b>${at('best')}</b>首</span><span>おぼえた <b>${at('ok')}</b>首</span><span>勉強した <b>${studied.size}</b>首</span></p>
+    <div class="meter" aria-hidden="true">${['best', 'ok', 'due', 'try', 'ng', 'st'].map(s => `<i class="${s}" style="width:${count(s)}%"></i>`).join('')}</div></div>
+    ${dues.length ? `<div class="review"><p><b>今日の復習は${dues.length}首</b><br>わすれかけたころに思い出すと、長くおぼえていられるよ。</p><div class="go">${byQuiz.length ? `<button class="main" data-review>クイズで復習（${byQuiz.length}首）</button>` : ''}${byVoice.length ? `<button class="main" data-review-voice>声で復習（${byVoice.length}首）</button>` : ''}</div></div>`
       : nextDue < Infinity ? `<p class="calm">今日の復習はありません。つぎは${nextDue === 1 ? '明日' : nextDue + '日後'}。</p>` : ''}
     ${fresh ? `<button class="sub" data-new>新しい歌を勉強する（${fresh.no}番）</button>` : ''}
     <div class="start">
@@ -236,12 +277,14 @@ function home() {
     <div class="head"><h2>歌の一覧</h2><div class="seg" role="group" aria-label="ならべ方">
       <button data-order="no" aria-pressed="${order === 'no'}">番号順</button><button data-order="kimari" aria-pressed="${order !== 'no'}">決まり字順</button></div></div>
     <p class="key">${Object.keys(LABEL).map(s => `<span><i class="${s}"></i>${LABEL[s]} ${count(s)}</span>`).join('')}</p>
+    <details><summary>しるしの意味</summary>${meaning()}</details>
     <div class="board">${board()}</div>`,
   {
     '[data-go]': () => quiz(pick(inRange())),
-    '[data-voice]': () => voiceTest(pick(inRange())),
+    '[data-voice]': () => voiceTest(pick(inRange(), true)),
     '[data-play]': () => player(inRange()),
-    '[data-review]': () => quiz(shuffle(few(dues))),
+    '[data-review]': () => quiz(shuffle(few(byQuiz))),
+    '[data-review-voice]': () => voiceTest(shuffle(few(byVoice))),
     '[data-no]': el => detail(+el.dataset.no),
     '[data-order]': el => {
       order = el.dataset.order; save('hyakunin-order', order);
@@ -255,7 +298,7 @@ function home() {
   const check = () => {
     const none = !inRange().length;
     app.querySelectorAll('[data-go], [data-voice], [data-play]').forEach(b => { b.disabled = none; });
-    app.querySelector('.empty').textContent = none ? '勉強した歌がまだありません。「新しい歌を勉強する」で歌を開いて、「勉強した」をおしてください。' : '';
+    app.querySelector('.empty').textContent = !none ? '' : studied.size ? '勉強した歌は、ぜんぶ「ばっちり」です。新しい歌を勉強しよう。' : '勉強した歌がまだありません。「新しい歌を勉強する」で歌を開いて、「勉強した」をおしてください。';
   };
   sel.addEventListener('change', () => { range = sel.value; save('hyakunin-range', range); check(); });
   check();
@@ -280,9 +323,8 @@ const SEC = n => [n, `${n}秒`];
 const FORM = [
   ['テスト', [
     ['1回の問題数', [[5, '5問'], [10, '10問'], [20, '20問'], [0, 'ぜんぶ']], () => conf.size, v => { conf.size = +v; }],
-    ['クイズで「おぼえた」になる正解', [[1, '1回'], [2, 'つづけて2回'], [3, 'つづけて3回']], () => conf.need, v => { conf.need = +v; }],
     ['声の判定', [[0.55, 'やさしい'], [0.65, 'ふつう'], [0.75, 'きびしい']], () => conf.strict, v => { conf.strict = +v; }],
-    ['復習の間隔', [['short', '短め'], ['mid', 'ふつう'], ['long', '長め']], () => conf.pace, v => { conf.pace = v; }],
+    ['復習の間隔', Object.entries({ short: '短め', mid: 'ふつう', long: '長め' }).map(([k, t]) => [k, `${t}（早くて${PACES[k].reduce((a, b) => a + b)}日で「ばっちり」）`]), () => conf.pace, v => { conf.pace = v; }],
   ]],
   ['読み上げとランダム再生', [
     ['読む速さ', Object.entries(RATES).map(([k, v]) => [k, v[1]]), () => rate, v => { rate = v; save('hyakunin-rate', v); }],
@@ -312,7 +354,7 @@ function settings() {
     '[data-reset]': el => reset(el.dataset.reset),
     '[data-undo]': () => {
       // いまの記録と入れかえるので、まちがえて押しても元にもどせる
-      backup(); log = old.log; studied = new Set(old.studied); store(); home();
+      backup(); log = renew(old.log); studied = new Set(old.studied); store(); home();
     },
   });
   app.querySelectorAll('[data-f]').forEach(el => el.addEventListener('change', () => {
@@ -328,7 +370,7 @@ function reset(kind) {
   const all = kind === 'all';
   show(`
     <h1>${all ? 'ぜんぶ最初にもどしますか？' : 'おぼえた記録を消しますか？'}</h1>
-    <p>${all ? `「おぼえた」「にがて」と復習の予定、「勉強した」（${studied.size}首）のしるしを、すべて消します。` : `「おぼえた」「にがて」と復習の予定を消します。「勉強した」（${studied.size}首）のしるしは残ります。`}</p>
+    <p>${all ? `「ばっちり」「おぼえた」「にがて」などの記録と復習の予定、「勉強した」（${studied.size}首）のしるしを、すべて消します。` : `「ばっちり」「おぼえた」「にがて」などの記録と復習の予定を消します。「勉強した」（${studied.size}首）のしるしは残ります。`}</p>
     <p>名前と設定は残ります。消したあとも、設定の画面から1回前の記録にもどせます。</p>
     <div class="stack"><button class="main danger" data-yes>リセットする</button><button class="plain" data-no>やめる</button></div>`,
   {
@@ -345,7 +387,7 @@ function reset(kind) {
 // しるしを直す: つけたいしるしを選んで、歌をおす
 let brush = 'st';
 function marks(past = []) {
-  const BRUSH = ['st', 'ok', 'ng', 'new'];
+  const BRUSH = ['st', 'try', 'ok', 'best', 'ng', 'new'];
   const change = (ps, to) => {
     past.push(JSON.stringify([log, [...studied]]));
     ps.forEach(p => setMark(p, to));
@@ -357,7 +399,7 @@ function marks(past = []) {
     <div class="bar"><button class="plain" data-back>もどる</button><button class="sub" data-undo${past.length ? '' : ' disabled'}>1つ前にもどす</button></div>
     <h1>しるしを直す</h1>
     <div class="brush"><p>つけるしるしを選んで、歌をおしてください。</p>
-    <div class="seg" role="group" aria-label="つけるしるし">${BRUSH.map(b => `<button data-brush="${b}" aria-pressed="${b === brush}">${LABEL[b]}</button>`).join('')}</div></div>
+    <div class="seg six" role="group" aria-label="つけるしるし">${BRUSH.map(b => `<button data-brush="${b}" aria-pressed="${b === brush}">${LABEL[b]}</button>`).join('')}</div></div>
     <p class="key">${Object.keys(LABEL).map(s => `<span><i class="${s}"></i>${LABEL[s]}</span>`).join('')}</p>
     <div class="board">${board(i => `<button class="plain" data-group="${i}">まとめて</button>`)}</div>`,
   {
@@ -370,9 +412,9 @@ function marks(past = []) {
   });
 }
 
-// 今日復習する歌 → まだの歌 → おぼえた歌 の順に、設定した問題数まで
-function pick(pool) {
-  const rank = p => due(p) ? 0 : learned(p) ? 2 : 1;
+// 今日復習する歌 → まだ正解していない歌 → 予定の日がまだの歌 → ばっちり の順に、設定した問題数まで
+function pick(pool, voice) {
+  const rank = p => review(p) && (voice || !needVoice(p)) ? 0 : !level(p) ? 1 : stage(p) === 'best' ? 3 : 2;
   return few(shuffle(pool).sort((a, b) => rank(a) - rank(b)));
 }
 
@@ -406,7 +448,7 @@ function quiz(set, i = 0, missed = []) {
       next.addEventListener('click', () => quiz(set, i + 1, ok ? missed : [...missed, p]));
       next.focus({ preventScroll: true });
       r.scrollIntoView({ block: 'nearest' });
-      app.insertAdjacentHTML('beforeend', `<p class="tags">${kimariTag(p)}</p>${note(p)}`);
+      app.insertAdjacentHTML('beforeend', `<p class="after">${plan(p)}</p><p class="tags">${kimariTag(p)}</p>${note(p)}`);
     },
   }, 'quiz');
 }
@@ -430,15 +472,15 @@ function detail(no, back = home) {
   const list = order === 'no' ? POEMS : BY_KIMARI;
   const at = list.indexOf(p), prev = list[at - 1], next = list[at + 1];
   const badge = () => {
-    const s = state(p), days = learned(p) ? log[no].due - today() : 0;
-    return `<span class="badge ${s}">${LABEL[s]}${s === 'ok' ? `（復習は${days === 1 ? '明日' : days + '日後'}）` : ''}</span>`;
+    const g = stage(p), days = log[no]?.due - today();
+    return `<span class="badge ${g}">${LABEL[g]}${due(p) ? '（今日復習）' : days > 0 ? `（復習は${days === 1 ? '明日' : days + '日後'}）` : ''}</span>`;
   };
-  const keep = keeper(p);
+  const keep = keeper(p, ok => { ok ? setMark(p, 'ok') : record(p, false); studied.add(no); store(); });
   const press = () => {
     app.querySelector('[data-badge]').innerHTML = badge();
     app.querySelector('[data-study]').setAttribute('aria-pressed', studied.has(no));
     app.querySelectorAll('[data-keep]').forEach(b =>
-      b.setAttribute('aria-pressed', b.dataset.keep === '1' ? state(p) === 'ok' : state(p) === 'ng'));
+      b.setAttribute('aria-pressed', b.dataset.keep === '1' ? needVoice(p) : stage(p) === 'ng'));
   };
   show(`
     <div class="bar"><button class="plain" data-back>もどる</button><span>${no}番</span></div>
@@ -453,7 +495,7 @@ function detail(no, back = home) {
   {
     '[data-say]': el => readAloud(el, p.say),
     '[data-study]': () => { studied.has(no) ? studied.delete(no) : studied.add(no); store(); press(); },
-    '[data-keep]': el => { studied.add(no); keep(el.dataset.keep === '1'); press(); },
+    '[data-keep]': el => { keep(el.dataset.keep === '1'); press(); },
     '[data-voice]': () => voiceTest([p], () => detail(no, back)),
     '[data-back]': back, '[data-to]': el => detail(+el.dataset.to, back),
   });
@@ -504,11 +546,11 @@ async function recite(set, back, i = 0, missed = [], kept) {
   const result = (ok, text, fix) => {
     keep(ok);
     status.innerHTML = `<b class="${ok ? '' : 'bad'}">${text}</b>`;
-    buttons(`<button class="main" data-next>${nextLabel}</button>
+    buttons(`<button class="main" data-next>${nextLabel}</button><p class="after">${plan(p)}</p>
       <div class="pair">${ok ? '' : '<button class="sub" data-again>もう一度言う</button>'}<button class="sub" data-fix>${ok ? '言えなかった' : '言えていた'}</button></div>`, {
       next: () => go(ok),
       ...(ok ? {} : { again }),
-      fix: () => result(!ok, ok ? '「にがて」に入れました' : '「おぼえた」にしました'),
+      fix: () => result(!ok, ok ? '「にがて」に入れました' : '「言えた」にしました'),
     });
     act.querySelector('[data-next]').focus({ preventScroll: true });
   };
@@ -521,7 +563,7 @@ async function recite(set, back, i = 0, missed = [], kept) {
         open();
         status.innerHTML = '<b>つづきを言えた？</b>';
         buttons('<div class="pair"><button class="main" data-yes>言えた</button><button class="sub" data-no>言えなかった</button></div>', {
-          yes: () => result(true, '「おぼえた」にしました'),
+          yes: () => result(true, '「言えた」にしました'),
           no: () => result(false, '「にがて」に入れました'),
         });
       },
@@ -549,7 +591,7 @@ async function recite(set, back, i = 0, missed = [], kept) {
   const j = judge(p, texts, conf.strict);
   open();
   j.lines.forEach((ok, k) => { if (!ok && k >= (j.ok ? 3 : p.lead)) app.querySelector(`.yomi .l${k + 1}`).classList.add('miss'); });
-  result(j.ok, j.ok ? 'おぼえています！' : 'もう少し！');
+  result(j.ok, j.ok ? '言えました！' : 'もう少し！');
   if (app.querySelector('.miss')) heard.insertAdjacentHTML('beforeend', '<br>赤い句は、うまく聞きとれませんでした。');
 }
 
